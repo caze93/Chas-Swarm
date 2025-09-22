@@ -1,0 +1,65 @@
+stages:
+  - build-dockers
+  - generate-iac
+  - generated-iac
+
+build-utils:
+  stage: build-dockers
+  image: docker
+  services:
+    - docker:dind
+  before_script:
+    - docker login --username $CI_REGISTRY_USER --password $CI_REGISTRY_PASSWORD $CI_REGISTRY
+  script:
+    - cd dockers
+    - if [[ $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH ]]; then DOCKER_TAG=latest; else DOCKER_TAG="$CI_COMMIT_BRANCH"; fi
+    - docker buildx build --cache-from $CI_REGISTRY_IMAGE/utils:latest --tag $CI_REGISTRY_IMAGE/utils:$DOCKER_TAG --file Dockerfile-utils --push .
+  only:
+    changes:
+      - dockers/Dockerfile-utils
+
+build-docs:
+  stage: build-dockers
+  image: docker
+  services:
+    - docker:dind
+  before_script:
+    - docker login --username $CI_REGISTRY_USER --password $CI_REGISTRY_PASSWORD $CI_REGISTRY
+  script:
+    - cd dockers
+    - if [[ $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH ]]; then DOCKER_TAG=latest; else DOCKER_TAG="$CI_COMMIT_BRANCH"; fi
+    - docker buildx build --build-context docs=../ --cache-from $CI_REGISTRY_IMAGE/docs:$DOCKER_TAG --tag $CI_REGISTRY_IMAGE/docs:$DOCKER_TAG --file Dockerfile-mkdocs --push .
+  only:
+    changes:
+      - dockers/Dockerfile-mkdocs
+      - docs/*
+      - mkdocs.yml
+# TODO: Add CI job to automatically create (if needed) and re-deploy a
+#       repo-based stack to internal-swarm every time docs image is re-built!
+
+generate-iac:
+  stage: generate-iac
+  image: $CI_REGISTRY_IMAGE/utils:latest
+  script: |
+    cat pipelines/preamble.yml.templ > pipelines/generated-ci.yml
+    for target in terraform/targets/*.yaml; do
+      if [[ $(yq '.active' <$target) = true ]]; then
+        target_name=$(yq -r '.name' <"$target")
+        echo Generating CI jobs for: $target_name
+        gomplate -f pipelines/pipeline.yml.templ -c target=$target >> pipelines/generated-ci.yml
+        echo Done with $target_name
+      fi
+    done
+    echo "Generated CI file:"
+    cat pipelines/generated-ci.yml
+  artifacts:
+    paths:
+      - pipelines/generated-ci.yml
+
+include-generated-iac:
+  stage: generated-iac
+  needs: ["generate-iac"]
+  trigger:
+    include:
+      - artifact: pipelines/generated-ci.yml
+        job: generate-iac

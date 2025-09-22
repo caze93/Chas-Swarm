@@ -1,0 +1,26 @@
+{{ with .target }}
+swarm_servers:
+  hosts:
+    server-1:
+      ansible_host: server-1.{{ .base_domain }}
+      ansible_port: 6622
+      ansible_user: ansible
+      ansible_ssh_private_key_file: /privkey
+    server-2:
+      ansible_host: server-2.{{ .base_domain }}
+      ansible_port: 6622
+      ansible_user: ansible
+      ansible_ssh_private_key_file: /privkey
+    server-3:
+      ansible_host: server-3.{{ .base_domain }}
+      ansible_port: 6622
+      ansible_user: ansible
+      ansible_ssh_private_key_file: /privkey
+swarm_nfs:
+  hosts:
+    nfs:
+      ansible_host: nfs.{{ .base_domain }}
+      ansible_port: 6622
+      ansible_user: ansible
+      ansible_ssh_private_key_file: /privkey
+{{ end }}

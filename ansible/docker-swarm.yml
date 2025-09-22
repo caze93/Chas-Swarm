@@ -1,0 +1,240 @@
+- name: Install Docker and configure Swarm
+  hosts: swarm_servers
+  become: yes
+  tasks:
+    - name: Install required packages
+      ansible.builtin.apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - software-properties-common
+          - python3-jsondiff
+        state: present
+        update_cache: true
+
+    - name: Add Docker GPG key
+      ansible.builtin.apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+      when: ansible_distribution == 'Ubuntu'
+
+    - name: Add Docker repository
+      ansible.builtin.apt_repository:
+        repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release | lower }} stable"
+        state: present
+      when: ansible_distribution == 'Ubuntu'
+
+    - name: Update apt package index
+      ansible.builtin.apt:
+        update_cache: yes
+
+    - name: Install Docker and jq
+      ansible.builtin.apt:
+        pkg:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - jq
+        state: present
+
+    - name: Start Docker service
+      ansible.builtin.systemd:
+        name: docker
+        state: started
+
+    - name: Check if Docker is running
+      ansible.builtin.command: systemctl is-active docker
+      register: docker_status
+
+    - name: Initialize Docker Swarm on the manager node
+      ansible.builtin.command: docker swarm init --advertise-addr {{ ansible_default_ipv4.address }}
+      when: inventory_hostname == groups['swarm_servers'][0]
+
+    - name: Get the join token for worker nodes
+      ansible.builtin.command: docker swarm join-token -q worker
+      register: worker_join_token
+      when: inventory_hostname == groups['swarm_servers'][0]
+
+    - name: Join the swarm as a worker node
+      ansible.builtin.command: docker swarm join --token {{ hostvars[groups['swarm_servers'][0]]['worker_join_token'].stdout }} {{ hostvars[groups['swarm_servers'][0]]['ansible_default_ipv4']['address'] }}:2377
+      when: inventory_hostname != groups['swarm_servers'][0]
+
+    # Install portainer with the stackfile instead
+    #
+    # - name: Create Portainer data volume
+    #   ansible.builtin.docker_volume:
+    #     name: portainer_data
+    #     state: present
+    #
+    # - name: Install Portainer container
+    #   ansible.builtin.docker_container:
+    #     name: portainer
+    #     image: portainer/portainer-ce
+    #     state: started
+    #     restart_policy: always
+    #     published_ports:
+    #       - "9443:9443"
+    #     volumes:
+    #       - /var/run/docker.sock:/var/run/docker.sock
+    #       - portainer_data:/data
+    - name: Copy portainer stack
+      ansible.builtin.copy:
+        src: ../stacks/portainer-agent-stack.yml
+        dest: /home/ansible/portainer-agent-stack.yml
+        owner: ansible
+        group: ansible
+        mode: '0600'
+      when: inventory_hostname == groups['swarm_servers'][0]
+
+    - name: Deploy portainer + agent stack
+      community.docker.docker_stack:
+        state: present
+        name: portainer
+        compose:
+          - /home/ansible/portainer-agent-stack.yml
+      when: inventory_hostname == groups['swarm_servers'][0]
+
+    - name: Wait for Portainer API to be ready
+      ansible.builtin.uri:
+        url: "https://127.0.0.1:9443/api/system/status"
+        method: GET
+        status_code: 200
+        validate_certs: false
+      register: portainer_api_status
+      until: portainer_api_status.status == 200
+      retries: 20
+      delay: 5
+      when: inventory_hostname == groups['swarm_servers'][0]
+
+    - name: Create Portainer admin user
+      ansible.builtin.uri:
+        url: "https://127.0.0.1:9443/api/users/admin/init"
+        validate_certs: false
+        method: POST
+        body_format: json
+        body:
+          username: "admin"
+          password: "{{ lookup('ansible.builtin.env', 'PORTAINER_ADMIN_PASSWORD') }}"
+        headers:
+          Content-Type: "application/json"
+        status_code: 200
+      register: portainer_admin_creation
+      changed_when: portainer_admin_creation.status == 200
+      when: inventory_hostname == groups['swarm_servers'][0]
+
+- name: Set up NFS
+  hosts: swarm_nfs
+  become: yes
+  tasks:
+    - name: Update apt package index
+      ansible.builtin.apt:
+        update_cache: yes
+
+    - name: Install ufw
+      ansible.builtin.apt:
+        name: ufw
+        state: present
+
+    - name: Deny everything and enable UFW
+      community.general.ufw:
+        state: enabled
+        policy: deny
+
+    - name: Set logging
+      community.general.ufw:
+        logging: 'on'
+
+    - name: Allow SSH
+      community.general.ufw:
+        rule: allow
+        to_port: 6622
+
+    - name: Allow NFS from local net
+      community.general.ufw:
+        rule: allow
+        to_ip: 10.0.1.4
+        from_ip: 10.0.1.0/24
+        to_port: 2049
+
+    - name: Install nfs-kernel-server
+      ansible.builtin.apt:
+        name: nfs-kernel-server
+        state: present
+
+    - name: Create mountpoint
+      ansible.builtin.file:
+        path: /srv/docker/volumes/
+        state: directory
+        mode: 0770
+        owner: root
+        group: root
+
+    - name: Mount volume
+      ansible.posix.mount:
+        path: /srv/docker/volumes
+        src: /dev/sdb
+        fstype: ext4
+        opts: rw,auto
+        state: mounted
+
+    - name: Config exports
+      ansible.builtin.lineinfile:
+        path: /etc/exports
+        regexp: "^/srv/docker/volumes"
+        line: "/srv/docker/volumes 10.0.1.0/24(rw,sync,no_subtree_check,no_root_squash)"
+
+    - name: Update exports
+      ansible.builtin.shell: "exportfs -ar"
+
+- name: Set up nfs clients
+  hosts: swarm_servers
+  become: yes
+  tasks:
+    - name: Install nfs-common
+      ansible.builtin.apt:
+        name: nfs-common
+        state: present
+
+    - name: Create mountpoint
+      ansible.builtin.file:
+        path: /srv/docker/volumes
+        state: directory
+        mode: 0770
+        owner: root
+        group: root
+
+    - name: Mount NFS
+      ansible.posix.mount:
+        path: /srv/docker/volumes
+        src: 10.0.1.4:/srv/docker/volumes
+        fstype: nfs
+        opts: defaults,auto,rw,timeo=900,retrans=5,_netdev
+        state: mounted
+
+    # - name: Create Traefik overlay network
+    #   command: docker network create --driver=overlay --subnet 10.10.0.0/16 traefik-public
+    #   when: inventory_hostname == groups['swarm_servers'][0]
+    #   ignore_errors: yes
+
+    - name: Ensure Traefik config directory exists
+      ansible.builtin.file:
+        path: /opt/traefik
+        state: directory
+        mode: '0755'
+
+    - name: Deploy Traefik configuration file
+      ansible.builtin.copy:
+        dest: /opt/traefik/traefik.yml
+        content: |
+          entryPoints:
+            web:
+              address: ":80"
+            websecure:
+              address: ":443"
+
+          providers:
+            docker:
+              swarmMode: true
+              exposedByDefault: false
+        mode: '0644'

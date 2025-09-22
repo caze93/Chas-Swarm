@@ -1,0 +1,238 @@
+# -*- mode: yaml; -*-
+{{ with .target }}
+
+lint-{{ .name }}:
+  stage: lint
+  image: $CI_REGISTRY_IMAGE/utils:latest
+  script:
+    - echo "Linting Terraform for {{ .name }}"
+    # TODO Fix the following line
+    - echo {{ .name }} > terraform/target-name.txt
+    - gomplate -f terraform/docker-swarm.tf.templ -c target=terraform/targets/{{ .name }}.yaml -o terraform/{{ .name }}.tf
+    # TODO Lint the directory only once
+    - tflint --chdir terraform
+  artifacts:
+    paths:
+      - terraform/{{ .name }}.tf
+      # TODO Fix this also!
+      - terraform/target-name.txt
+
+init-state-{{ .name }}:
+  stage: init
+  image: $CI_REGISTRY_IMAGE/utils:latest
+  script:
+    - cd terraform
+    - ls -l
+    - cat target-name.txt
+    # TODO Fix this?
+    - export TF_STATE_NAME=$(cat target-name.txt)
+    - terraform init -backend-config="address=https://gitlab.com/api/v4/projects/61794978/terraform/state/$TF_STATE_NAME" -backend-config="lock_address=https://gitlab.com/api/v4/projects/61794978/terraform/state/$TF_STATE_NAME/lock" -backend-config="unlock_address=https://gitlab.com/api/v4/projects/61794978/terraform/state/$TF_STATE_NAME/lock" -backend-config="username=ramiro.caceres" -backend-config="password=$GITLAB_ACCESS_TOKEN" -backend-config="lock_method=POST" -backend-config="unlock_method=DELETE" -backend-config="retry_wait_min=5"
+  needs:
+    - lint-{{ .name }}
+  dependencies:
+    - lint-{{ .name }}
+  # rules:
+  #   - when: manual
+  artifacts:
+    paths:
+      - terraform/.terraform
+      - terraform/.terraform.lock.hcl
+
+plan-{{ .name }}:
+  stage: plan
+  image: $CI_REGISTRY_IMAGE/utils:latest
+  needs:
+    - lint-{{ .name }}
+    - init-state-{{ .name }}
+  dependencies:
+    - lint-{{ .name }}
+    - init-state-{{ .name }}
+  artifacts:
+    paths:
+      - terraform/.terraform
+      - terraform/.terraform.lock.hcl
+  script:
+    - cd terraform
+    - terraform plan -out plan
+    - terraform show --json plan
+  # rules:
+  #   - when: manual
+
+apply-{{ .name }}:
+  stage: apply
+  image: $CI_REGISTRY_IMAGE/utils:latest
+  needs:
+    - lint-{{ .name }}
+    - init-state-{{ .name }}
+    - plan-{{ .name }}
+  dependencies:
+    - lint-{{ .name }}
+    - init-state-{{ .name }}
+    - plan-{{ .name }}
+  artifacts:
+    paths:
+      - terraform/.terraform
+      - terraform/.terraform.lock.hcl
+  script:
+    - cd terraform
+    - terraform apply -auto-approve
+  rules:
+    - when: manual
+
+destroy-{{ .name }}:
+  stage: destroy
+  image: $CI_REGISTRY_IMAGE/utils:latest
+  needs:
+    - lint-{{ .name }}
+    - init-state-{{ .name }}
+    - plan-{{ .name }}
+  dependencies:
+    - lint-{{ .name }}
+    - init-state-{{ .name }}
+    - plan-{{ .name }}
+  artifacts:
+    paths:
+      - terraform/.terraform
+      - terraform/.terraform.lock.hcl
+  script:
+    - cd terraform
+    - terraform destroy -auto-approve
+  rules:
+    - when: manual
+
+create-inventory-{{ .name }}:
+  stage: cmt
+  image: $CI_REGISTRY_IMAGE/utils:latest
+  needs:
+    - apply-{{ .name }}
+  dependencies:
+    - apply-{{ .name }}
+  artifacts:
+    paths:
+      - ansible/inventory.yml
+  script:
+    - gomplate -f ansible/inventory-swarm.templ -c target=terraform/targets/{{ .name }}.yaml -o ansible/inventory.yml
+    - cat ansible/inventory.yml
+
+run-playbook-{{ .name }}:
+  stage: cmt
+  image: $CI_REGISTRY_IMAGE/utils:latest
+  needs:
+    - create-inventory-{{ .name }}
+  dependencies:
+    - create-inventory-{{ .name }}
+  before_script:
+    - echo "$ANSIBLE_SSH_PRIVKEY" > /privkey
+    - chmod 600 /privkey
+  script:
+    - ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook -i ansible/inventory.yml ansible/docker-swarm.yml
+  rules:
+    - when: manual
+
+.portainer-api-before: &portainer-api-before
+  - |
+    echo "authenticate to portainer and get auth token for admin"
+    export PORTAINER_IP=$(dig A @oxygen.ns.hetzner.com server-1.$(echo '{{ .base_domain }} | sed s/\.$//') | grep -A1 "ANSWER SECTION" | tee | tail -1 | grep -Eo '[0-9\.]+$')
+    echo "IP adress of portainer manager node: $PORTAINER_IP"
+    export API_TOKEN=$(curl -X "POST" "https://$PORTAINER_IP:9443/api/auth" -k -d '{"username":"admin","password":"'$PORTAINER_ADMIN_PASSWORD'"}' | jq '.jwt' -r)
+    export ENDPOINT_ID=$(curl -k "https://$PORTAINER_IP:9443/api/endpoints" -H "Authorization: Bearer $API_TOKEN" | jq '.[] | select(.Name == "primary") | .Id')
+    if [[ "$ENDPOINT_ID" = "" ]]
+    then
+      echo "Endpoint not found, creating a local one"
+      curl -X POST "https://$PORTAINER_IP:9443/api/endpoints" -k -H "Authorization: Bearer $API_TOKEN" -F "Name=primary" -F "EndpointCreationType=1"
+      export ENDPOINT_ID=$(curl -k "https://$PORTAINER_IP:9443/api/endpoints" -H "Authorization: Bearer $API_TOKEN" | jq '.[] | select(.Name == "primary") | .Id')
+    fi
+    echo "EndpointID: \"$ENDPOINT_ID\""
+    export SWARM_ID=$(curl -k -X GET "https://$PORTAINER_IP:9443/api/endpoints" -H "Authorization: Bearer $API_TOKEN" | jq '.[] | select(.Name == "primary") | .Snapshots[0].DockerSnapshotRaw.Info.Swarm.Cluster.ID' -r)
+    echo "SwarmID: \"$SWARM_ID\""
+
+# deploy-portainer-agent-{{ .name }}:
+#   stage: deploy
+#   image: $CI_REGISTRY_IMAGE/utils:latest
+#   needs: []
+#   # TODO Uncomment when done testing
+#   # needs:
+#   #   - run-playbook-{{ .name }}
+#   # dependencies:
+#   #   - run-playbook-{{ .name }}
+#   before_script:
+#     - *portainer-api-before
+#   script:
+#     - |
+#       echo "Create stack"
+#       # TODO change gg-swarm to master when done
+#       curl -k -X "POST" "https://$PORTAINER_IP:9443/api/stacks/create/swarm/repository?endpointId=$ENDPOINT_ID" \
+#         -H "Authorization: Bearer $API_TOKEN" \
+#         --json "{
+#         \"swarmID\": \"$SWARM_ID\",
+#         \"name\": \"portainer-agent\",
+#         \"repositoryAuthentication\": true,
+#         \"repositoryURL\": \"https://gitlab.com/chas-academy3/swarm.git\",
+#         \"repositoryUsername\": \"ramiro.caceres\",
+#         \"repositoryPassword\": \"$RAMIRO_GITLAB_TOKEN\",
+#         \"composeFile\": \"stacks/portainer-agent-stack.yml\",
+#         \"repositoryReferenceName\": \"refs/heads/gg-swarm\"
+#         }"
+#   # TODO Remove when done testing
+#   rules:
+#     - when: manual
+
+deploy-traefik-{{ .name }}:
+  stage: deploy
+  image: $CI_REGISTRY_IMAGE/utils:latest
+  # TODO Un-comment this when done testing!
+  needs: []
+  # needs:
+  #   - run-playbook-{{ .name }}
+  # dependencies:
+  #   - run-playook-{{ .name }}
+  before_script:
+    - *portainer-api-before
+    - echo "$ANSIBLE_SSH_PRIVKEY" > /privkey
+    - chmod 600 /privkey
+    - export MANAGER_NODE_ID=$(ssh -o "StrictHostKeyChecking no" -i /privkey ansible@$PORTAINER_IP -p 6622 "sudo docker node ls --format json | jq 'select(.ManagerStatus == \"Leader\") | .ID' -r")
+    - ssh -o "StrictHostKeyChecking no" -i /privkey ansible@$PORTAINER_IP -p 6622 "sudo docker node update --label-add traefik-public.traefik-public-certificates=true $MANAGER_NODE_ID"
+  script:
+    - |
+      # TODO Tag the manager node (see the guide)
+      # traefik-public.traefik-public-certificates=true
+      echo "Create stack"
+      # TODO CONTINUE FROM HERE! Add `env` to the json payload and fix `traefil.yml' where needed.
+      curl -v -k -X "POST" "https://$PORTAINER_IP:9443/api/stacks/create/swarm/repository?endpointId=$ENDPOINT_ID" \
+        -H "Authorization: Bearer $API_TOKEN" \
+        --json '{
+        "swarmID": "'$SWARM_ID'",
+        "name": "traefik-2",
+        "repositoryAuthentication": true,
+        "repositoryURL": "https://gitlab.com/chas-academy3/swarm.git",
+        "repositoryUsername": "ramiro.caceres",
+        "repositoryPassword": "'$RAMIRO_GITLAB_TOKEN'",
+        "composeFile": "stacks/traefik.yml",
+        "repositoryReferenceName": "refs/heads/gg-swarm",
+        "env": [
+          {
+            "name": "EMAIL",
+            "value": "RAMIRO@chasacademy.se"
+          },
+          {
+            "name": "DOMAIN",
+            "value": "traefik'$(echo {{ .wildcard_domain }} | sed s/\.$// | sed s/^\*//)'"
+          },
+          {
+            "name": "WILDCARD_DOMAIN",
+            "value": "'$(echo {{ .wildcard_domain }} | sed s/\.$// | sed s/^\*//)'"
+          },
+          {
+            "name": "USERNAME",
+            "value": "admin"
+          },
+          {
+            "name": "HASHED_PASSWORD",
+            "value": "'$(openssl passwd -apr1 $PORTAINER_ADMIN_PASSWORD)'"
+          }
+        ]
+        }'
+  # TODO Remove when done testing!
+  rules:
+    - when: manual
+{{ end }}

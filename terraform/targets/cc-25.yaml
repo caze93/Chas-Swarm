@@ -1,0 +1,30 @@
+# Here is an example definition of targets with comments explaining every field.
+#
+# Copy this file to define a new target.
+#
+# NB: THIS IS A WIP!!!
+
+# Is the target active? If not, CI will not create a CI job to deploy the
+# target.
+#
+# NB: never change this to `true` for the example file!
+active: true
+
+# The name of the target. This will be used to create unique names for resources
+# on Hetzner.
+name: cc-25
+
+# The base domain to use. This will be used as a starting point to create DNS
+# records ponting directly to the servers.
+#
+# NB: This *MUST* end with the `.` character!
+base_domain: 'cc25-cluster.swarm.chasacademy.dev.'
+
+# The wildcard domain to assign to the manager node. This will be the base for
+# the domain names that users will be allowed to use via Traefik.
+#
+# NB: This *MUST* end with the `.` character!
+wildcard_domain: '*.cc25.chasacademy.dev.'
+
+# The size of the NFS volume at creation. This can be resized later.
+nfs_size: 50

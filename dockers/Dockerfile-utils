@@ -1,0 +1,27 @@
+# -*- mode: dockerfile; -*-
+#
+# A docker image based on `alpine:latest` with all the needed tools for CI jobs
+# installed.
+FROM alpine:latest AS download
+WORKDIR /opt
+RUN wget https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip
+RUN unzip terraform_1.9.8_linux_amd64.zip
+RUN wget https://github.com/terraform-linters/tflint/releases/download/v0.54.0/tflint_linux_amd64.zip
+RUN unzip tflint_linux_amd64.zip
+
+FROM alpine:latest
+# Install gomplate
+COPY --from=hairyhenderson/gomplate:stable /gomplate /bin/gomplate
+# Install terraform
+COPY --from=download /opt/terraform /bin/terraform
+# Install tflint
+COPY --from=download /opt/tflint /bin/tflint
+# Install needed tools
+RUN apk --no-cache add yq jq
+RUN apk --no-cache add ansible
+RUN apk --no-cache add curl
+RUN apk --no-cache add bind-tools
+RUN apk --no-cache add openssh-client
+RUN apk --no-cache add openssl
+# Install community.docker ansible collection
+RUN ansible-galaxy collection install community.docker

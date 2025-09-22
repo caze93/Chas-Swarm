@@ -1,0 +1,12 @@
+FROM python:3-alpine AS mkdocs
+RUN pip install mkdocs
+WORKDIR /docs
+RUN --mount=from=docs,target=/ro-docs cp -aRv /ro-docs/* /docs/
+RUN ls -la
+RUN mkdocs build
+
+FROM caddy:alpine
+WORKDIR /docs
+COPY --from=mkdocs /docs /docs
+WORKDIR /docs/site
+ENTRYPOINT ["caddy", "file-server"]

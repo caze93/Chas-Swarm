@@ -1,0 +1,7 @@
+site_name: Chas Swarms
+nav:
+  - Home: index.md
+  - Introduction: intro.md
+  - Deploying a new cluster: deploy.md
+  - Roadmap: todo.md
+theme: readthedocs

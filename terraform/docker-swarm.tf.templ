@@ -1,0 +1,294 @@
+# -*- mode: terraform; -*-
+{{ with .target }}
+# Network
+resource "hcloud_network" "{{ .name }}-swarm-net" {
+  name     = "{{ .name }}-swarm-net"
+  ip_range = "10.0.0.0/8"
+}
+
+resource "hcloud_network_subnet" "{{ .name }}-swarm-subnet" {
+  network_id   = hcloud_network.{{ .name }}-swarm-net.id
+  type         = "cloud"
+  network_zone = "eu-central"
+  ip_range     = "10.0.1.0/24"
+}
+
+resource "hcloud_server_network" "{{ .name }}-server-nfs-net" {
+  server_id  = hcloud_server.{{ .name }}-docker-swarm-nfs.id
+  network_id = hcloud_network.{{ .name }}-swarm-net.id
+  ip         = "10.0.1.4"
+}
+
+resource "hcloud_server_network" "{{ .name }}server-1-net" {
+  server_id  = hcloud_server.{{ .name }}-docker-swarm-1.id
+  network_id = hcloud_network.{{ .name }}-swarm-net.id
+  ip         = "10.0.1.5"
+}
+
+resource "hcloud_server_network" "{{ .name }}-server-2-net" {
+  server_id  = hcloud_server.{{ .name }}-docker-swarm-2.id
+  network_id = hcloud_network.{{ .name }}-swarm-net.id
+  ip         = "10.0.1.6"
+}
+
+resource "hcloud_server_network" "{{ .name }}-server-3-net" {
+  server_id  = hcloud_server.{{ .name }}-docker-swarm-3.id
+  network_id = hcloud_network.{{ .name }}-swarm-net.id
+  ip         = "10.0.1.7"
+}
+
+# DNS Records
+resource "hetznerdns_record" "{{ .name }}-docker-swarm-1" {
+  depends_on = [hcloud_server.{{ .name }}-docker-swarm-1]
+  name    = "server-1.{{ .base_domain }}"
+  type    = "A"
+  ttl     = 3600
+  value   = hcloud_server.{{ .name }}-docker-swarm-1.ipv4_address
+  zone_id = data.hetznerdns_zone.chasacademy-dev.id
+}
+
+resource "hetznerdns_record" "{{ .name }}-docker-swarm-2" {
+  depends_on = [hcloud_server.{{ .name }}-docker-swarm-2]
+  name    = "server-2.{{ .base_domain }}"
+  type    = "A"
+  ttl     = 3600
+  value   = hcloud_server.{{ .name }}-docker-swarm-2.ipv4_address
+  zone_id = data.hetznerdns_zone.chasacademy-dev.id
+}
+
+resource "hetznerdns_record" "{{ .name }}-docker-swarm-3" {
+  depends_on = [hcloud_server.{{ .name }}-docker-swarm-3]
+  name    = "server-3.{{ .base_domain }}"
+  type    = "A"
+  ttl     = 3600
+  value   = hcloud_server.{{ .name }}-docker-swarm-3.ipv4_address
+  zone_id = data.hetznerdns_zone.chasacademy-dev.id
+}
+
+resource "hetznerdns_record" "{{ .name }}-docker-swarm-nfs" {
+  depends_on = [hcloud_server.{{ .name }}-docker-swarm-nfs]
+  name    = "nfs.{{ .base_domain }}"
+  type    = "A"
+  ttl     = 3600
+  value   = hcloud_server.{{ .name }}-docker-swarm-nfs.ipv4_address
+  zone_id = data.hetznerdns_zone.chasacademy-dev.id
+}
+
+resource "hetznerdns_record" "{{ .name }}-docker-swarm-wildcard" {
+  depends_on = [hcloud_server.{{ .name }}-docker-swarm-1]
+  name    = "{{ .wildcard_domain }}"
+  type    = "A"
+  ttl     = 3600
+  value   = hcloud_server.{{ .name }}-docker-swarm-1.ipv4_address
+  zone_id = data.hetznerdns_zone.chasacademy-dev.id
+}
+
+# Servers
+resource "hcloud_server" "{{ .name }}-docker-swarm-1" {
+  name        = "{{ .name }}-docker-swarm-1"
+  server_type = "cx22"
+  image       = "ubuntu-24.04"
+  location    = "hel1"
+  keep_disk   = "true"
+  ssh_keys    = ["gg", "rc"]
+  labels      = {
+    "program": "chas"
+  }
+  user_data   = <<-EOT
+  #cloud-config
+  users:
+    - name: gg
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBq+uvHTeimCDQwtK4wXEkZ5DbSEYKlh6FDvUFPlEBgX"
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEvBzalzhq3lL1LOuLSnTnMhzQZQE+qoaxeGxe7mYgyb"
+    - name: rc
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJnz6bxxYLEqF12uW++KMQxye4XXlvx5reeygKSzBc8s"
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHq/vfNYGOxzYfKPBgcr9lk9tFkfe4o5669bMLoQw7t7"        
+    - name: ansible
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPKTq9Qps4ffrkS9mhxNmKsgcE3YEBD1obZpModDSZ6B"
+  write_files:
+    - content: |
+        AllowUsers gg rc ansible
+        PermitRootLogin prohibit-password
+        PasswordAuthentication no
+        Port 6622
+      path: /etc/ssh/sshd_config.d/90-cloud-init.conf
+  power_state:
+    mode: reboot
+    message: "Rebooting to apply SSH configuration changes."
+    timeout: 30
+    condition: True
+  EOT
+}
+
+resource "hcloud_server" "{{ .name }}-docker-swarm-2" {
+  name        = "{{ .name }}-docker-swarm-2"
+  server_type = "cx22"
+  image       = "ubuntu-24.04"
+  location    = "hel1"
+  keep_disk   = "true"
+  ssh_keys    = ["gg", "rc"]
+  labels      = {
+    "program": "chas"
+  }
+  user_data   = <<-EOT
+  #cloud-config
+  users:
+    - name: gg
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBq+uvHTeimCDQwtK4wXEkZ5DbSEYKlh6FDvUFPlEBgX"
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEvBzalzhq3lL1LOuLSnTnMhzQZQE+qoaxeGxe7mYgyb"
+    - name: rc
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJnz6bxxYLEqF12uW++KMQxye4XXlvx5reeygKSzBc8s"
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHq/vfNYGOxzYfKPBgcr9lk9tFkfe4o5669bMLoQw7t7"        
+    - name: ansible
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPKTq9Qps4ffrkS9mhxNmKsgcE3YEBD1obZpModDSZ6B"
+  write_files:
+    - content: |
+        AllowUsers gg rc ansible
+        PermitRootLogin prohibit-password
+        PasswordAuthentication no
+        Port 6622
+      path: /etc/ssh/sshd_config.d/90-cloud-init.conf
+  power_state:
+    mode: reboot
+    message: "Rebooting to apply SSH configuration changes."
+    timeout: 30
+    condition: True
+  EOT
+}
+
+resource "hcloud_server" "{{ .name }}-docker-swarm-3" {
+  name        = "{{ .name }}-docker-swarm-3"
+  server_type = "cx22"
+  image       = "ubuntu-24.04"
+  location    = "hel1"
+  keep_disk   = "true"
+  ssh_keys    = ["gg", "rc"]
+  labels      = {
+    "program": "chas"
+  }
+  user_data   = <<-EOT
+  #cloud-config
+  users:
+    - name: gg
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBq+uvHTeimCDQwtK4wXEkZ5DbSEYKlh6FDvUFPlEBgX"
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEvBzalzhq3lL1LOuLSnTnMhzQZQE+qoaxeGxe7mYgyb"
+    - name: rc
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJnz6bxxYLEqF12uW++KMQxye4XXlvx5reeygKSzBc8s"
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHq/vfNYGOxzYfKPBgcr9lk9tFkfe4o5669bMLoQw7t7"        
+    - name: ansible
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPKTq9Qps4ffrkS9mhxNmKsgcE3YEBD1obZpModDSZ6B"
+  write_files:
+    - content: |
+        AllowUsers gg rc ansible
+        PermitRootLogin prohibit-password
+        PasswordAuthentication no
+        Port 6622
+      path: /etc/ssh/sshd_config.d/90-cloud-init.conf
+  power_state:
+    mode: reboot
+    message: "Rebooting to apply SSH configuration changes."
+    timeout: 30
+    condition: True
+  EOT
+}
+
+# NFS
+
+resource "hcloud_volume" "{{ .name }}-swarm-nfs" {
+  name      = "{{ .name }}-swarm-nfs"
+  size      = {{ .nfs_size }}
+  location  = "hel1"
+  format    = "ext4"
+}
+
+resource "hcloud_volume_attachment" "{{ .name }}-swarm-nfs" {
+  depends_on = [hcloud_server.{{ .name }}-docker-swarm-nfs,hcloud_volume.{{ .name }}-swarm-nfs]
+  volume_id  = hcloud_volume.{{ .name }}-swarm-nfs.id
+  server_id  = hcloud_server.{{ .name }}-docker-swarm-nfs.id
+  automount  = false
+}
+
+resource "hcloud_server" "{{ .name }}-docker-swarm-nfs" {
+  name        = "{{ .name }}-docker-swarm-nfs"
+  server_type = "cx22"
+  image       = "ubuntu-24.04"
+  location    = "hel1"
+  keep_disk   = "true"
+  ssh_keys    = ["gg", "rc"]
+  labels      = {
+    "program": "chas"
+  }
+  user_data   = <<-EOT
+  #cloud-config
+  users:
+    - name: gg
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBq+uvHTeimCDQwtK4wXEkZ5DbSEYKlh6FDvUFPlEBgX"
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEvBzalzhq3lL1LOuLSnTnMhzQZQE+qoaxeGxe7mYgyb"
+    - name: rc
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJnz6bxxYLEqF12uW++KMQxye4XXlvx5reeygKSzBc8s"
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHq/vfNYGOxzYfKPBgcr9lk9tFkfe4o5669bMLoQw7t7"        
+    - name: ansible
+      groups: users, admin
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      shell: /bin/bash
+      ssh_authorized_keys:
+        - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPKTq9Qps4ffrkS9mhxNmKsgcE3YEBD1obZpModDSZ6B"
+  write_files:
+    - content: |
+        AllowUsers gg rc ansible
+        PermitRootLogin prohibit-password
+        PasswordAuthentication no
+        Port 6622
+      path: /etc/ssh/sshd_config.d/90-cloud-init.conf
+  power_state:
+    mode: reboot
+    message: "Rebooting to apply SSH configuration changes."
+    timeout: 30
+    condition: True
+  EOT
+}
+{{ end }}
